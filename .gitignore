@@ -1,10 +1,37 @@
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# virtual env
+.venv/
+venv/
+env/
+
+# data / outputs
+data/
+datasets/
+outputs/
+outputs_ssl*/
+logs/
+*.log
+
+# model checkpoints
 *.pth
 *.pt
-*.png
-*.jpg
-*.jpeg
-*.gif
-*.bmp
-*.tiff
-*.jit
-*.mp4
+*.ckpt
+
+# medical / array files
+*.nii
+*.nii.gz
+*.npy
+*.npz
+
+# archives
+*.zip
+*.tar
+*.tar.gz
+
+# OS / editor
+.DS_Store
+.vscode/

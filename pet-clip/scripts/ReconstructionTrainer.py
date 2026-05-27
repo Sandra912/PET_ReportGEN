@@ -253,7 +253,7 @@ class ReconstructionTrainer(nn.Module):
         self.logger.log('steps', steps)
         # log lr 
         self.logger.log('lr', self.optim.param_groups[0]['lr'])
-        self.logger.log_to_wandb()
+        self.logger.log_to_tensorboard()
         
 
         if self.is_main and not (steps % self.save_model_every): 

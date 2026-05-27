@@ -105,7 +105,7 @@ class CustomBatchSampler(BatchSampler):
         return groups
 
 
-@beartype
+# @beartype  # disabled for beartype==0.10.4: class decoration unsupported
 class CTVIT_inf(nn.Module):
     def __init__(
         self,
@@ -306,4 +306,3 @@ class CTVIT_inf(nn.Module):
 
         logs="test"
         self.print('inference complete')
-

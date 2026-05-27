@@ -170,16 +170,16 @@ class MedicalImageReportDataset(Dataset):
         self.samples = []
         for month_folder in self.month_folders:
             images_root = os.path.join(month_folder, 'images')
-            # reports_root = os.path.join(month_folder, 'reports')
-            # if not os.path.isdir(images_root) or not os.path.isdir(reports_root):
-            #     continue
+            reports_root = os.path.join(month_folder, 'reports')
+            if not os.path.isdir(images_root) or not os.path.isdir(reports_root):
+                continue
             for modality in allowed_modalities:
                 modality_img_folder = os.path.join(images_root, modality)
-                # modality_rep_folder = os.path.join(reports_root, modality)
-                # if not os.path.isdir(modality_img_folder) or not os.path.isdir(modality_rep_folder):
-                #     continue
-                if not os.path.isdir(modality_img_folder):
+                modality_rep_folder = os.path.join(reports_root, modality)
+                if not os.path.isdir(modality_img_folder) or not os.path.isdir(modality_rep_folder):
                     continue
+                # if not os.path.isdir(modality_img_folder):
+                #     continue
                 # List all image files ending with .npy
                 image_files = sorted([f for f in os.listdir(modality_img_folder) if f.endswith('.npy')])
                 for img_file in image_files:
@@ -187,17 +187,17 @@ class MedicalImageReportDataset(Dataset):
                     rep_file = base_name + '.txt'
                     img_file_path = os.path.join(modality_img_folder, img_file)
 
-                    if os.path.exists(img_file_path):
-                        self.samples.append(img_file_path)
-                    # rep_file_path = os.path.join(modality_rep_folder, rep_file)
-                    # if os.path.exists(rep_file_path):
-                    #     self.samples.append((img_file_path, rep_file_path))
-                    #     if self.paraphase: 
-                    #         paraphrase_report_path = rep_file_path.replace('PET_report_paired_fixed', 'paraphrase')
-                    #         if os.path.exists(paraphrase_report_path):
-                    #             self.samples.append((img_file_path, paraphrase_report_path))
-                    # else:
-                    #     print(f"paraphrase report not found: {paraphrase_report_path}")
+                    # if os.path.exists(img_file_path):
+                        # self.samples.append(img_file_path)
+                    rep_file_path = os.path.join(modality_rep_folder, rep_file)
+                    if os.path.exists(rep_file_path):
+                        self.samples.append((img_file_path, rep_file_path))
+                        if self.paraphase: 
+                            paraphrase_report_path = rep_file_path.replace('PET_report_paired_fixed', 'paraphrase')
+                            if os.path.exists(paraphrase_report_path):
+                                self.samples.append((img_file_path, paraphrase_report_path))
+                    else:
+                        print(f"paraphrase report not found: {paraphrase_report_path}")
         
         self.samples_length = len(self.samples)
         print('Original + paraphase data:', self.samples_length)
@@ -212,11 +212,11 @@ class MedicalImageReportDataset(Dataset):
             new_idx = idx - self.samples_length
             img_path1, img_path2 = self.comparation_data[new_idx]['file1'], self.comparation_data[new_idx]['file2']
             image = process_and_concat_2_images(img_path1, img_path2)
-            # report = self.comparation_data[new_idx]['conclusion']
+            report = self.comparation_data[new_idx]['conclusion']
             return image
         else:  
-            # img_path, report_path = self.samples[idx]
-            img_path = self.samples[idx]
+            img_path, report_path = self.samples[idx]
+            # img_path = self.samples[idx]
             # Load the image data from a .npy file
             # Apply augmentation if specified
             if self.augmentation:
@@ -226,7 +226,7 @@ class MedicalImageReportDataset(Dataset):
                 
             image = process_image(image)
             # Load the report text.
-            # with open(report_path, 'r', encoding='utf-8') as f:
-            #     report = f.read().strip()
-            # return image, report
-            return image
+            with open(report_path, 'r', encoding='utf-8') as f:
+                report = f.read().strip()
+            return image, report
+            # return image

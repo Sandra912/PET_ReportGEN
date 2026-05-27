@@ -105,7 +105,7 @@ class CustomBatchSampler(BatchSampler):
         return groups
 
 
-@beartype
+# @beartype  # disabled for beartype==0.10.4: class decoration unsupported
 class CTViTTrainer(nn.Module):
     def __init__(
         self,

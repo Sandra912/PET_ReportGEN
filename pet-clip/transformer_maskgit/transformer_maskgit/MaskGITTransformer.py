@@ -301,7 +301,7 @@ class TokenCritic(nn.Module):
 
 # self critic - inspired by Nijkamp et al. (https://aclanthology.org/2021.naacl-main.409/)
 
-@beartype
+# @beartype  # disabled for beartype==0.10.4: class decoration unsupported
 class SelfCritic(nn.Module):
     def __init__(
         self,
@@ -335,7 +335,7 @@ class SelfCritic(nn.Module):
 
 # main class
 
-@beartype
+# @beartype  # disabled for beartype==0.10.4: class decoration unsupported
 class MaskGITTransformer(nn.Module):
     def __init__(
         self,

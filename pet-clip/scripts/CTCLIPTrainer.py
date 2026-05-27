@@ -113,10 +113,10 @@ class CTClipTrainer(nn.Module):
         logger,
         wd = 0.,
         max_grad_norm = 0.5,
-        save_results_every = 1000,
-        save_model_every = 1000 ,
+        save_results_every = 500, # 1000
+        save_model_every = 500 , # 1000
         results_folder = './',
-        num_workers = 8,
+        num_workers = 32, # 8
         accelerate_kwargs: dict = dict()
     ):
         super().__init__()
@@ -262,7 +262,7 @@ class CTClipTrainer(nn.Module):
         self.logger.log('steps', steps)
         # log lr 
         self.logger.log('lr', self.optim.param_groups[0]['lr'])
-        self.logger.log_to_wandb()
+        self.logger.log_to_tensorboard()
 
         if self.is_main and not (steps % self.save_model_every):
             model_path = str(self.results_folder / f'CTClip.{steps}.pt')
