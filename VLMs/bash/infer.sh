@@ -49,5 +49,5 @@ deepspeed --master_port=29504 llava/train/test_99.py \
     --gradient_checkpointing True \
     --lazy_preprocess True \
     --dataloader_num_workers 2 \
-    --report_to wandb
+    --report_to tensorboard
 

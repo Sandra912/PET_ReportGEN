@@ -49,4 +49,4 @@ deepspeed --num_gpus=4 llava/train/train_mem.py \
     --gradient_checkpointing True \
     --lazy_preprocess True \
     --dataloader_num_workers 8 \
-    --report_to wandb
+    --report_to tensorboard

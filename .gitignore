@@ -35,3 +35,41 @@ logs/
 # OS / editor
 .DS_Store
 .vscode/
+
+# training / experiment outputs
+runs/
+**/runs/
+outputs/
+**/outputs/
+checkpoints/
+**/checkpoints/
+wandb/
+**/wandb/
+logs/
+**/logs/
+tb_clean/
+**/tb_clean/
+
+# tensorboard
+events.out.tfevents*
+*.tfevents*
+
+# model weights
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+
+# datasets / medical images
+data/
+datasets/
+*.nii
+*.nii.gz
+*.dcm
+*.npz
+*.npy
+
+# backups / temp
+*.bak*
+* copy.*

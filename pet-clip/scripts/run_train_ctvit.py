@@ -1,6 +1,6 @@
 # from transformers import BertTokenizer, BertModel
 from transformers import AutoTokenizer, AutoModel
-from ct_clip import CTCLIP, TextTransformer
+from ct_clip import CTCLIP, TextTransformer 
 from CTCLIPTrainer import CTClipTrainer
 from log import Logger
 
@@ -19,26 +19,32 @@ text_encoder = AutoModel.from_pretrained(pretrain, trust_remote_code=True)
 
 from ctvit import CTViT
 
+# 3D Vision Transformer
+# 3D volume, 切成很多 patch / tubelet, 每个 patch 变成一个 token, Transformer 建模这些 token 之间的关系, 输出 image embedding
 image_encoder = CTViT(
-    dim = 512,
+    dim = 512, # 每个小 patch 被编码成一个 512 维向量
     codebook_size = 8192,
-    image_size = 480,
-    patch_size = 20,
-    temporal_patch_size = 10,
-    spatial_depth = 4,
-    temporal_depth = 4,
+    image_size = 480, # 每张 PET/CT slice: 480 x 480
+    patch_size = 20, # 把每张 480×480 的 slice 切成 20×20 的小块
+    temporal_patch_size = 10, # 表示沿着 depth/slice 方向，每 10 张 slice 作为一个 temporal patch group
+    spatial_depth = 4, # 一张 2D slice 内部的 H × W 平面关系, 同一 slice 内部空间关系建模”的 Transformer block 重复做 4 次
+    temporal_depth = 4, # slice/depth 方向, 跨 slice / 深度方向关系建模”的 Transformer block 重复做 4 次
     dim_head = 32,
     heads = 8
 )
 #dim_image = 131072,
 
-#CTCLIP = CTViT image encoder + PhoBERT text encoder
+# CTCLIP = CTViT image encoder + BiomedVLP text encoder
+# CLIP 目标：正确配对的 image-report embedding 相似度高， 错误配对的 image-report embedding 相似度低
+# image → CTViT → 294912 dim → projection → 512 dim
+# text  → BERT  → 768 dim    → projection → 512 dim
+
 clip = CTCLIP(
     image_encoder = image_encoder,
     text_encoder = text_encoder,
     dim_text = 768,
-    dim_image = 294912,
-    dim_latent = 512,
+    dim_image = 294912, # CTViT 输出的图像特征被 flatten 后的维度是 294912
+    dim_latent = 512, # image embedding 和 text embedding 都会被投影到 512 维 latent space，然后在这个空间里做相似度对比
     extra_latent_projection = False, # whether to use separate projections for text-to-image vs image-to-text comparisons (CLOOB)
     use_mlm=False,
     downsample_image_embeds = False,
@@ -84,7 +90,8 @@ print('[CT-ViT load] missing keys:', len(missing))
 print('[CT-ViT load] unexpected keys:', len(unexpected))
 
 
-experiment_name = "CTVit_CLIP_BiomedVLP_en"
+# experiment_name = "CTVit_CLIP_BiomedVLP_en"
+experiment_name = "CTVit_CLIP_BiomedVLP_en_earlystop"
 logger = Logger(project="ViPET-ReportGen", experiment_name=experiment_name)
 
 trainer = CTClipTrainer(
@@ -92,9 +99,10 @@ trainer = CTClipTrainer(
     root='/home/mi2488/hot/datasets/ViMed-PET-CTClip-en-bodypart-split',
     comparation_path=None, # path to comparation data if you want to use comparation data else None
     batch_size = 8,
-    tokenizer=tokenizer,
+    tokenizer=tokenizer, # 把 report 文本转成 token ids
     results_folder=f"results/{experiment_name}", # path to save results
-    num_train_steps = 2001, # 100001
+    num_train_steps = 10**9,
+    save_model_every = 0, # 100001
     num_workers = 32, # 8
     logger=logger,
 )

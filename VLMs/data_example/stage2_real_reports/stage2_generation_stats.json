@@ -1,0 +1,19 @@
+{
+  "num_csv_rows": 2756,
+  "num_unique_cases": 2756,
+  "num_samples": 8268,
+  "missing_images": 0,
+  "missing_reports": 0,
+  "empty_reports": 0,
+  "first_missing_images": [],
+  "first_missing_reports": [],
+  "first_empty_reports": [],
+  "train_cases": 1857,
+  "val_cases": 325,
+  "test_cases": 574,
+  "train_samples": 5571,
+  "val_samples": 975,
+  "test_samples": 1722,
+  "seed": 42,
+  "note": "Stage 2 single-turn data generated from real body-part reports. Split is case-level."
+}

@@ -1,3 +1,18 @@
+# ==== DeepSpeed no_sync compatibility patch ====
+# HF/Accelerate may wrap gradient-accumulation micro-steps in Accelerator.no_sync().
+# DeepSpeed ZeRO-1/2 can abort when Engine.step() is called inside this context.
+# Disable only the no_sync context; gradient accumulation is still controlled by Trainer.
+from contextlib import nullcontext as _ds_nullcontext
+try:
+    from accelerate import Accelerator as _DSAccelerator
+    def _ds_safe_no_sync(self, model=None):
+        return _ds_nullcontext()
+    _DSAccelerator.no_sync = _ds_safe_no_sync
+    print("[Patch] accelerate.Accelerator.no_sync disabled for DeepSpeed compatibility")
+except Exception as _e:
+    print("[Patch] could not patch Accelerator.no_sync:", _e)
+# ==== End DeepSpeed no_sync compatibility patch ====
+
 # Adopted from https://github.com/lm-sys/FastChat. Below is the original copyright:
 # Adopted from tatsu-lab@stanford_alpaca. Below is the original copyright:
 #    Copyright 2023 Rohan Taori, Ishaan Gulrajani, Tianyi Zhang, Yann Dubois, Xuechen Li
@@ -39,9 +54,6 @@ from PIL import Image
 import os 
 
 
-import wandb
-wandb.login(key='your_wandb_api_key')
-wandb.init(project="your_wandb_project_name", name='your_wandb_run_name')
 
 # import debugpy
 # debugpy.listen(5678)
@@ -669,7 +681,7 @@ def preprocess(
     return dict(input_ids=input_ids, labels=targets)
 
 
-from image_process import load_with_augment, process_image, add_gaussian_noise
+from llava.train.image_process import load_with_augment, process_image, add_gaussian_noise
 import numpy as np
 class LazySupervisedDataset(Dataset):
     """Dataset for supervised fine-tuning."""
@@ -802,6 +814,98 @@ def make_supervised_data_module(tokenizer: transformers.PreTrainedTokenizer,
                 eval_dataset=val_dataset,
                 data_collator=data_collator)
 
+
+
+class SaveBestMMProjectorCallback(transformers.TrainerCallback):
+    """
+    Stage 2 only:
+    Whenever eval_loss improves, save the current mm_projector to:
+        <output_dir>/best_model/mm_projector.bin
+
+    This gives a stable path for Stage 3:
+        --pretrain_mm_mlp_adapter <stage2_output>/best_model/mm_projector.bin
+    """
+    def __init__(self):
+        self.best_eval_loss = None
+
+    @staticmethod
+    def _unwrap_to_core_model(model):
+        # DeepSpeed / DDP wrapper
+        if hasattr(model, "module"):
+            model = model.module
+
+        # LLaVA model wrapper
+        if hasattr(model, "get_model"):
+            return model.get_model()
+
+        # fallback
+        if hasattr(model, "model"):
+            return model.model
+
+        return model
+
+    def on_evaluate(self, args, state, control, metrics=None, model=None, **kwargs):
+        if metrics is None or "eval_loss" not in metrics:
+            return control
+
+        eval_loss = float(metrics["eval_loss"])
+
+        # If not improved, do nothing.
+        if self.best_eval_loss is not None and eval_loss >= self.best_eval_loss:
+            return control
+
+        self.best_eval_loss = eval_loss
+
+        # Save only on rank 0 to avoid multiple processes writing the same file.
+        if not getattr(state, "is_world_process_zero", True):
+            return control
+
+        if model is None:
+            print("[BestMMProjector] model is None, skip saving.")
+            return control
+
+        core_model = self._unwrap_to_core_model(model)
+        mm_projector = getattr(core_model, "mm_projector", None)
+
+        if mm_projector is None:
+            print("[BestMMProjector] mm_projector not found, skip saving.")
+            return control
+
+        best_dir = os.path.join(args.output_dir, "best_model")
+        os.makedirs(best_dir, exist_ok=True)
+
+        # Keep the same key format as LLaVA Stage 2 checkpoints:
+        # model.mm_projector.weight / model.mm_projector.bias
+        mm_state = {
+            f"model.mm_projector.{k}": v.detach().cpu()
+            for k, v in mm_projector.state_dict().items()
+        }
+
+        save_path = os.path.join(best_dir, "mm_projector.bin")
+        tmp_path = save_path + ".tmp"
+        torch.save(mm_state, tmp_path)
+        os.replace(tmp_path, save_path)
+
+        meta = {
+            "best_eval_loss": eval_loss,
+            "global_step": int(state.global_step),
+            "epoch": float(state.epoch) if state.epoch is not None else None,
+            "save_path": save_path,
+        }
+
+        meta_path = os.path.join(best_dir, "best_eval_loss.json")
+        tmp_meta_path = meta_path + ".tmp"
+        with open(tmp_meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+        os.replace(tmp_meta_path, meta_path)
+
+        print(
+            f"[BestMMProjector] New best eval_loss={eval_loss:.6f} "
+            f"at step={state.global_step}, epoch={state.epoch}. "
+            f"Saved to {save_path}"
+        )
+
+        return control
 
 def train(attn_implementation=None):
     global local_rank
@@ -993,9 +1097,14 @@ def train(attn_implementation=None):
     
     data_module = make_supervised_data_module(tokenizer=tokenizer,
                                               data_args=data_args)
+    callbacks = []
+    if model_args.tune_mm_mlp_adapter and (not getattr(training_args, "lora_enable", False)):
+        callbacks.append(SaveBestMMProjectorCallback())
+
     trainer = LLaVATrainer(model=model,
                     tokenizer=tokenizer,
                     args=training_args,
+                    callbacks=callbacks,
                     **data_module)
 
     if list(pathlib.Path(training_args.output_dir).glob("checkpoint-*")):

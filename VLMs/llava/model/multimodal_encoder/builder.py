@@ -35,7 +35,7 @@ def build_vision_tower(vision_tower_cfg, **kwargs):
     
     vision_tower = getattr(vision_tower_cfg, 'mm_vision_tower', getattr(vision_tower_cfg, 'vision_tower', None))
 
-    if 'ctvit' in vision_tower:
+    if 'ctvit' in vision_tower.lower():
         cvit = CTViT(
             dim = 512,
             codebook_size = 8192,

@@ -1,3 +1,34 @@
+from tqdm.auto import tqdm
+"""
+run_train_ctvit.py
+    ↓
+创建 CTCLIP 模型
+    ↓
+创建 CTClipTrainer
+    ↓
+trainer.train()
+    ↓
+反复执行 train_step()
+    ↓
+每一步：
+    取一批 image + text
+    tokenizer 处理 text
+    CTCLIP 计算 image-text contrastive loss
+    backward
+    optimizer step
+    TensorBoard log
+    每 500 step 保存 CTClip.x.pt
+
+
+mkdir -p logs
+CUDA_VISIBLE_DEVICES=0 accelerate launch \
+  --num_processes 1 \
+  --num_machines 1 \
+  --mixed_precision no \
+  --dynamo_backend no \
+  scripts/run_train_ctvit.py 2>&1 | tee logs/ctvit_stage1_epoch_tb_$(date +%F_%H%M).log
+"""
+
 from pathlib import Path
 from shutil import rmtree
 from datetime import timedelta
@@ -24,7 +55,6 @@ import math
 import torch.optim.lr_scheduler as lr_scheduler
 from ct_clip import CTCLIP
 
-
 # helpers
 def apply_softmax(array):
     softmax = torch.nn.Softmax(dim=0)
@@ -37,6 +67,7 @@ def exists(val):
 def noop(*args, **kwargs):
     pass
 
+# 把 DataLoader 变成一个无限循环的数据流
 def cycle(dl):
     while True:
         for data in dl:
@@ -52,6 +83,8 @@ def accum_log(log, new_logs):
         log[key] = old_value + new_value
     return log
 
+# 定义了一个 warmup + cosine annealing restart 的 learning rate scheduler
+# 学习率从 0 慢慢升高, 之后按 cosine 曲线下降, 到周期末尾后 restart
 class CosineAnnealingWarmUpRestarts(lr_scheduler._LRScheduler):
     def __init__(self, optimizer, T_0, T_mult=1, eta_max=0.1, T_warmup=10000, gamma=1.0, last_epoch=-1):
         self.T_0 = T_0
@@ -120,9 +153,11 @@ class CTClipTrainer(nn.Module):
         accelerate_kwargs: dict = dict()
     ):
         super().__init__()
+        # 创建 Accelerator
         ddp_kwargs = DistributedDataParallelKwargs(find_unused_parameters=True)
         kwargs = InitProcessGroupKwargs(timeout=timedelta(seconds=36000))
         self.accelerator = Accelerator(kwargs_handlers=[ddp_kwargs, kwargs], **accelerate_kwargs)
+
         self.CTClip = CTClip
         if tokenizer != None:
             self.tokenizer=tokenizer
@@ -133,9 +168,10 @@ class CTClipTrainer(nn.Module):
 
         self.num_train_steps = num_train_steps
         self.batch_size = batch_size
-
+        
+        # CTCLIP 里的所有参数都会被训练
+        # 包括 CTViT image encoder，BiomedVLP text encoder， image projection， text projection， temperature
         all_parameters = set(CTClip.parameters())
-
         self.optim = get_optimizer(all_parameters, lr=lr, wd=wd)
 
         self.max_grad_norm = max_grad_norm
@@ -247,6 +283,8 @@ class CTClipTrainer(nn.Module):
 
         self.accelerator.backward(loss)
         accum_log(logs, {'loss': loss.item()})
+
+        # 梯度裁剪： 如果梯度太大，就裁剪到max_grad_norm，防止训练不稳定
         if exists(self.max_grad_norm):
             self.accelerator.clip_grad_norm_(self.CTClip.parameters(), self.max_grad_norm)
 
@@ -264,10 +302,10 @@ class CTClipTrainer(nn.Module):
         self.logger.log('lr', self.optim.param_groups[0]['lr'])
         self.logger.log_to_tensorboard()
 
-        if self.is_main and not (steps % self.save_model_every):
+        if self.save_model_every and self.is_main and steps > 0 and not (steps % self.save_model_every):
             model_path = str(self.results_folder / f'CTClip.{steps}.pt')
-            state_dict=self.accelerator.get_state_dict(self.CTClip, unwrap=False)
 
+            state_dict=self.accelerator.get_state_dict(self.CTClip, unwrap=False)
             self.accelerator.save(state_dict, model_path)
 
             self.print(f'{steps}: saving model to {str(self.results_folder)}')
@@ -278,9 +316,136 @@ class CTClipTrainer(nn.Module):
 
     def train(self, log_fn=noop):
         device = next(self.CTClip.parameters()).device
-        device=torch.device('cuda')
-        while self.steps < self.num_train_steps:
+        device = torch.device('cuda')
+
+        # Lightweight Stage-1 early stopping experiment.
+        # This keeps the original step-based training loop,
+        # but converts 30 epochs to steps for reference and uses a smaller cap for quick testing.
+        steps_per_epoch = len(self.dl)
+        full_30epoch_steps = 30 * steps_per_epoch
+
+        light_max_epochs = 30
+        light_max_train_steps = light_max_epochs * steps_per_epoch
+        check_every_steps = steps_per_epoch
+        early_stop_warmup_checks = 2
+        early_stop_patience = 3
+        early_stop_min_delta_ratio = 1e-3
+
+        max_train_steps = min(int(self.num_train_steps), light_max_train_steps)
+
+        best_train_loss = float("inf")
+        no_improve_checks = 0
+        interval_loss_sum = 0.0
+        interval_loss_count = 0
+        check_id = 0
+
+        self.print(
+            f"[LightEarlyStop] train_samples={len(self.ds)}, "
+            f"batch_size={self.batch_size}, "
+            f"steps_per_epoch={steps_per_epoch}, "
+            f"30_epochs_steps={full_30epoch_steps}, "
+            f"light_max_epochs={light_max_epochs}, "
+            f"light_max_train_steps={max_train_steps}, "
+            f"check_every_steps={check_every_steps}, "
+            f"patience={early_stop_patience}, "
+            f"min_delta_ratio={early_stop_min_delta_ratio}"
+        )
+
+        pbar = None
+        pbar_epoch_index = -1
+
+        while int(self.steps.item()) < max_train_steps:
             logs = self.train_step()
             log_fn(logs)
+
+            loss_value = float(logs["loss"])
+            step_int = int(self.steps.item())
+
+            # One tqdm progress bar per epoch
+            epoch_index = min((step_int - 1) // steps_per_epoch, light_max_epochs - 1)
+            step_in_epoch = ((step_int - 1) % steps_per_epoch) + 1
+
+            if self.is_main and epoch_index != pbar_epoch_index:
+                if pbar is not None:
+                    pbar.close()
+                pbar = tqdm(
+                    total=steps_per_epoch,
+                    desc=f"Epoch {epoch_index + 1}/{light_max_epochs}",
+                    unit="step",
+                    dynamic_ncols=True,
+                    leave=True,
+                    disable=not self.is_main,
+                )
+                pbar_epoch_index = epoch_index
+
+            if pbar is not None:
+                pbar.update(1)
+                pbar.set_postfix(
+                    loss=f"{loss_value:.4f}",
+                    step=f"{step_in_epoch}/{steps_per_epoch}",
+                    global_step=step_int,
+                )
+            interval_loss_sum += loss_value
+            interval_loss_count += 1
+
+            if step_int > 0 and step_int % check_every_steps == 0:
+                check_id += 1
+                avg_train_loss = interval_loss_sum / max(interval_loss_count, 1)
+                approx_epoch = step_int / steps_per_epoch
+                current_epoch = int(step_int // steps_per_epoch)
+
+                # TensorBoard epoch-level metrics
+                self.logger.log('epoch/avg_train_loss', avg_train_loss)
+                self.logger.log('epoch/current_epoch', current_epoch)
+                self.logger.log('epoch/global_step', step_int)
+
+                # Save one checkpoint at the end of every epoch.
+                if self.is_main:
+                    epoch_path = str(self.results_folder / f"CTClip.epoch_{current_epoch:03d}.pt")
+                    state_dict = self.accelerator.get_state_dict(self.CTClip, unwrap=False)
+                    self.accelerator.save(state_dict, epoch_path)
+                    self.print(f"[EpochSave] saved epoch checkpoint to {epoch_path}")
+
+                if best_train_loss == float("inf"):
+                    improved = True
+                else:
+                    min_improvement = best_train_loss * early_stop_min_delta_ratio
+                    improved = avg_train_loss < (best_train_loss - min_improvement)
+
+                if improved:
+                    best_train_loss = avg_train_loss
+                    no_improve_checks = 0
+
+                    if self.is_main:
+                        best_path = str(self.results_folder / "CTClip.light_earlystop_best.pt")
+                        state_dict = self.accelerator.get_state_dict(self.CTClip, unwrap=False)
+                        self.accelerator.save(state_dict, best_path)
+                        self.print(f"[LightEarlyStop] saved best checkpoint to {best_path}")
+                else:
+                    if check_id >= early_stop_warmup_checks:
+                        no_improve_checks += 1
+
+                self.print(
+                    f"[LightEarlyStop] step={step_int}/{max_train_steps}, "
+                    f"approx_epoch={approx_epoch:.2f}, "
+                    f"check={check_id}, "
+                    f"avg_train_loss={avg_train_loss:.6f}, "
+                    f"best_train_loss={best_train_loss:.6f}, "
+                    f"no_improve_checks={no_improve_checks}/{early_stop_patience}"
+                )
+
+                interval_loss_sum = 0.0
+                interval_loss_count = 0
+
+                if (
+                    check_id >= early_stop_warmup_checks
+                    and no_improve_checks >= early_stop_patience
+                ):
+                    self.print(
+                        f"[LightEarlyStop] triggered at step {step_int} "
+                        f"(approx_epoch={approx_epoch:.2f}). "
+                        f"Best train loss = {best_train_loss:.6f}"
+                    )
+                    break
 
         self.print('training complete')

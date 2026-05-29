@@ -46,9 +46,11 @@ def masked_mean(t, mask, dim = 1, eps = 1e-6):
 def log(t, eps = 1e-20):
     return torch.log(t + eps)
 
+# 把向量归一化成单位长度
 def l2norm(t):
     return F.normalize(t, dim = -1)
 
+# 取矩阵对角线（取出正确 image-text pair 的相似度）
 def matrix_diag(t):
     device = t.device
     i, j = t.shape[-2:]
